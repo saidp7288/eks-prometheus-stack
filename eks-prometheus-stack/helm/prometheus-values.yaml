@@ -1,0 +1,173 @@
+# kube-prometheus-stack Helm values
+# Chart: https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack
+# Deploy: helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
+#           -n monitoring -f helm/prometheus-values.yaml
+
+# ── Global ────────────────────────────────────────────────────────────────────
+nameOverride: prometheus-stack
+fullnameOverride: prometheus-stack
+
+# ── Prometheus ────────────────────────────────────────────────────────────────
+prometheus:
+  prometheusSpec:
+    # Node selector so Prometheus runs on dedicated monitoring node
+    nodeSelector:
+      role: monitoring
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: monitoring
+        effect: NoSchedule
+
+    retention: 15d
+    retentionSize: "40GB"
+    replicas: 1
+
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp2
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 40Gi
+
+    # Scrape all ServiceMonitors in any namespace
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorNamespaceSelector: {}
+    serviceMonitorSelector: {}
+    podMonitorSelectorNilUsesHelmValues: false
+
+    resources:
+      requests:
+        cpu: 400m
+        memory: 1Gi
+      limits:
+        cpu: 1000m
+        memory: 2Gi
+
+    # Custom alert rules
+    additionalPrometheusRulesMap:
+      sai-devops-rules:
+        groups:
+          - name: node.alerts
+            rules:
+              - alert: NodeCPUHigh
+                expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+                for: 5m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "High CPU on {{ $labels.instance }}"
+                  description: "CPU usage is {{ $value | humanize }}% (threshold: 80%)"
+
+              - alert: NodeMemoryHigh
+                expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+                for: 5m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "High Memory on {{ $labels.instance }}"
+                  description: "Memory usage is {{ $value | humanize }}%"
+
+              - alert: NodeDiskSpaceLow
+                expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes) * 100 < 15
+                for: 5m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Low disk on {{ $labels.instance }}"
+
+          - name: kubernetes.alerts
+            rules:
+              - alert: PodCrashLooping
+                expr: rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 5
+                for: 5m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Pod {{ $labels.pod }} crash-looping"
+
+              - alert: DeploymentReplicasMismatch
+                expr: kube_deployment_spec_replicas != kube_deployment_status_available_replicas
+                for: 3m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Deployment {{ $labels.deployment }} has replica mismatch"
+
+              - alert: HorizontalPodAutoscalerMaxed
+                expr: kube_horizontalpodautoscaler_status_current_replicas >= kube_horizontalpodautoscaler_spec_max_replicas
+                for: 5m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "HPA {{ $labels.horizontalpodautoscaler }} at max replicas"
+
+# ── AlertManager ──────────────────────────────────────────────────────────────
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector:
+      role: monitoring
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: monitoring
+        effect: NoSchedule
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp2
+          resources:
+            requests:
+              storage: 5Gi
+
+# ── Grafana ───────────────────────────────────────────────────────────────────
+grafana:
+  enabled: true
+  adminPassword: ""   # Set via --set grafana.adminPassword=<secret> or K8s Secret
+
+  nodeSelector:
+    role: monitoring
+  tolerations:
+    - key: dedicated
+      operator: Equal
+      value: monitoring
+      effect: NoSchedule
+
+  persistence:
+    enabled: true
+    storageClassName: gp2
+    size: 10Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # Sidecar picks up all ConfigMaps labelled grafana_dashboard=1
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+
+  grafana.ini:
+    server:
+      root_url: "%(protocol)s://%(domain)s/"
+    analytics:
+      reporting_enabled: false
+    security:
+      allow_embedding: true
+
+# ── Node Exporter ─────────────────────────────────────────────────────────────
+nodeExporter:
+  enabled: true
+
+# ── kube-state-metrics ────────────────────────────────────────────────────────
+kubeStateMetrics:
+  enabled: true

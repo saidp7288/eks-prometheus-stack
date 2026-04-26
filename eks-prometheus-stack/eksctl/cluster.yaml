@@ -1,0 +1,123 @@
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: sai-devops-prod
+  region: ap-south-1
+  version: "1.29"
+  tags:
+    Project:     eks-prometheus-stack
+    ManagedBy:   eksctl
+    Owner:       sai-devops
+    Environment: production
+
+# ── IAM OIDC for service accounts (required for ALB controller, etc.) ─────────
+iam:
+  withOIDC: true
+
+  serviceAccounts:
+    # AWS Load Balancer Controller
+    - metadata:
+        name: aws-load-balancer-controller
+        namespace: kube-system
+      wellKnownPolicies:
+        awsLoadBalancerController: true
+
+    # Cluster Autoscaler
+    - metadata:
+        name: cluster-autoscaler
+        namespace: kube-system
+      wellKnownPolicies:
+        autoScaler: true
+
+    # External DNS
+    - metadata:
+        name: external-dns
+        namespace: kube-system
+      wellKnownPolicies:
+        externalDNS: true
+
+# ── Networking ────────────────────────────────────────────────────────────────
+vpc:
+  cidr: 10.100.0.0/16
+  clusterEndpoints:
+    publicAccess:  true
+    privateAccess: true
+  # NAT gateway per-AZ for HA
+  nat:
+    gateway: HighlyAvailable
+
+# ── Managed Node Groups ───────────────────────────────────────────────────────
+managedNodeGroups:
+
+  # General workload nodes
+  - name: ng-general
+    instanceType: t3.medium
+    minSize: 2
+    maxSize: 6
+    desiredCapacity: 3
+    volumeSize: 30
+    volumeType: gp3
+    amiFamily: AmazonLinux2
+    availabilityZones:
+      - ap-south-1a
+      - ap-south-1b
+      - ap-south-1c
+    iam:
+      attachPolicyARNs:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    labels:
+      role: general
+    tags:
+      k8s.io/cluster-autoscaler/enabled:             "true"
+      k8s.io/cluster-autoscaler/sai-devops-prod:     "owned"
+    ssh:
+      allow: false   # Use SSM Session Manager instead
+
+  # Monitoring nodes (dedicated for Prometheus/Grafana)
+  - name: ng-monitoring
+    instanceType: t3.large
+    minSize: 1
+    maxSize: 2
+    desiredCapacity: 1
+    volumeSize: 50
+    volumeType: gp3
+    availabilityZones:
+      - ap-south-1a
+    labels:
+      role: monitoring
+    taints:
+      - key: dedicated
+        value: monitoring
+        effect: NoSchedule
+
+# ── CloudWatch Logging ────────────────────────────────────────────────────────
+cloudWatch:
+  clusterLogging:
+    enableTypes:
+      - api
+      - audit
+      - authenticator
+      - controllerManager
+      - scheduler
+    logRetentionInDays: 30
+
+# ── Add-ons ───────────────────────────────────────────────────────────────────
+addons:
+  - name: vpc-cni
+    version: latest
+    attachPolicyARNs:
+      - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+
+  - name: coredns
+    version: latest
+
+  - name: kube-proxy
+    version: latest
+
+  - name: aws-ebs-csi-driver
+    version: latest
+    wellKnownPolicies:
+      ebsCSIController: true
